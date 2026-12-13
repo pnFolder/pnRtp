@@ -247,6 +247,8 @@ public class RTPManager {
             if (isSolidBlock(type) && !isLeaves(type)
                     && !block.getRelative(0, 1, 0).getType().isSolid()
                     && !block.getRelative(0, 2, 0).getType().isSolid()) {
+                // Опасная поверхность (кактус, магма, костёр): эту точку отбрасываем, следующий тик возьмёт другую.
+                if (isHazardFloor(type)) return null;
                 Location loc = new Location(world, x + 0.5, y + 1, z + 0.5);
                 return loc;
             }
@@ -311,6 +313,17 @@ public class RTPManager {
         }
 
         return true;
+    }
+
+    private boolean isHazardFloor(Material type) {
+        switch (type) {
+            case CACTUS: case MAGMA_BLOCK: case CAMPFIRE: case SOUL_CAMPFIRE:
+            case FIRE: case SOUL_FIRE: case SWEET_BERRY_BUSH: case POWDER_SNOW:
+            case WITHER_ROSE: case POINTED_DRIPSTONE:
+                return true;
+            default:
+                return false;
+        }
     }
 
     private boolean isSolidBlock(Material type) {
