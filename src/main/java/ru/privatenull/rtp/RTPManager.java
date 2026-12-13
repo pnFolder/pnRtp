@@ -13,6 +13,9 @@ import ru.privatenull.pnrtpPlugin;
 
 import java.time.Duration;
 import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Random;
 
 public class RTPManager {
@@ -20,6 +23,8 @@ public class RTPManager {
     private final pnrtpPlugin plugin;
     private static final String COOLDOWN_ACTION = "rtp";
     private final Random random;
+    /** Игроки, у которых уже идёт поиск точки: второй /rtp параллельно не запускаем. */
+    private final Set<UUID> searching = ConcurrentHashMap.newKeySet();
 
     public RTPManager(pnrtpPlugin plugin) {
         this.plugin = plugin;
@@ -56,19 +61,14 @@ public class RTPManager {
             return;
         }
 
-        // Проверяем worldborder
-        if (plugin.isWorldBorderCheck()) {
-            if (targetWorld.getWorldBorder() == null) {
-                plugin.sendMessage(player, "invalid-world");
-                return;
-            }
-        }
+        if (!searching.add(player.getUniqueId())) return;
 
         // Логика поиска origin
         Location origin;
         if (mode.equalsIgnoreCase("near")) {
             int minPlayers = plugin.getConfig().getInt("modes.near.min-players", 2);
             if (Bukkit.getOnlinePlayers().size() < minPlayers) {
+                searching.remove(player.getUniqueId());
                 plugin.sendMessage(player, "not-enough-players");
                 return;
             }
@@ -81,6 +81,7 @@ public class RTPManager {
             }
 
             if (validTargets.isEmpty()) {
+                searching.remove(player.getUniqueId());
                 plugin.sendMessage(player, "not-enough-players");
                 return;
             }
@@ -109,6 +110,7 @@ public class RTPManager {
                 .intervalTicks(1L)
                 .action(task -> {
                     if (!player.isOnline()) {
+                        searching.remove(player.getUniqueId());
                         task.cancel();
                         return;
                     }
@@ -118,12 +120,14 @@ public class RTPManager {
 
                     if (safeLocation == null) {
                         if (attempts[0] >= maxAttempts) {
+                            searching.remove(player.getUniqueId());
                             task.cancel();
                             plugin.sendMessage(player, "no-safe-location");
                         }
                         return;
                     }
 
+                    searching.remove(player.getUniqueId());
                     task.cancel();
                     completeTeleport(player, mode, startLocation, safeLocation);
                 })
@@ -168,8 +172,8 @@ public class RTPManager {
             String particleName = plugin.getConfig().getString("effects.start.particle", "PORTAL");
             int count = plugin.getConfig().getInt("effects.start.count", 50);
             Particle particle = Particle.valueOf(particleName.toUpperCase(Locale.ROOT));
-            world.spawnParticle(particle, location.add(0, 1, 0), count, 0.5, 1.0, 0.5, 0.1);
-        } catch (Exception ignored) {}
+            world.spawnParticle(particle, location.clone().add(0, 1, 0), count, 0.5, 1.0, 0.5, 0.1);
+        } catch (Exception e) { warnEffect("effects.start.particle", e); }
 
         try {
             String soundName = plugin.getConfig().getString("effects.start.sound", "ENTITY_ENDERMAN_TELEPORT");
@@ -177,7 +181,7 @@ public class RTPManager {
             float pitch = (float) plugin.getConfig().getDouble("effects.start.sound-pitch", 1.2);
             Sound sound = Sound.valueOf(soundName.toUpperCase(Locale.ROOT));
             world.playSound(location, sound, volume, pitch);
-        } catch (Exception ignored) {}
+        } catch (Exception e) { warnEffect("effects.start.sound", e); }
     }
 
     private void playEndEffects(Location location) {
@@ -190,8 +194,8 @@ public class RTPManager {
             String particleName = plugin.getConfig().getString("effects.end.particle", "END_ROD");
             int count = plugin.getConfig().getInt("effects.end.count", 80);
             Particle particle = Particle.valueOf(particleName.toUpperCase(Locale.ROOT));
-            world.spawnParticle(particle, location.add(0, 1, 0), count, 0.5, 1.0, 0.5, 0.05);
-        } catch (Exception ignored) {}
+            world.spawnParticle(particle, location.clone().add(0, 1, 0), count, 0.5, 1.0, 0.5, 0.05);
+        } catch (Exception e) { warnEffect("effects.end.particle", e); }
 
         try {
             String soundName = plugin.getConfig().getString("effects.end.sound", "ENTITY_PLAYER_LEVELUP");
@@ -199,7 +203,11 @@ public class RTPManager {
             float pitch = (float) plugin.getConfig().getDouble("effects.end.sound-pitch", 1.5);
             Sound sound = Sound.valueOf(soundName.toUpperCase(Locale.ROOT));
             world.playSound(location, sound, volume, pitch);
-        } catch (Exception ignored) {}
+        } catch (Exception e) { warnEffect("effects.end.sound", e); }
+    }
+
+    private void warnEffect(String path, Exception e) {
+        plugin.getLogger().warning("Неверное значение в config.yml: " + path + " (" + e.getMessage() + ")");
     }
 
     private Location findSafeLocation(Location origin, String mode, int maxAttempts) {
@@ -215,7 +223,7 @@ public class RTPManager {
 
             Location location = findHighestSafeY(world, x, z);
 
-            if (location != null && isLocationSafe(location)) {
+            if (location != null && (!plugin.isWorldBorderCheck() || world.getWorldBorder().isInside(location)) && isLocationSafe(location)) {
                 return location;
             }
         }
@@ -224,16 +232,21 @@ public class RTPManager {
     }
 
     private Location findHighestSafeY(World world, double x, double z) {
-        int maxY = world.getMaxHeight();
+        int maxY = world.getEnvironment() == World.Environment.NETHER
+                ? Math.min(world.getMaxHeight(), 120) : world.getMaxHeight();
         int minY = getMinWorldHeight(world);
 
         // Начинаем с максимальной высоты и спускаемся вниз
+        int bx = (int) Math.floor(x);
+        int bz = (int) Math.floor(z);
         for (int y = maxY - 1; y > minY; y--) {
-            Block block = world.getBlockAt((int) Math.floor(x), y, (int) Math.floor(z));
+            Block block = world.getBlockAt(bx, y, bz);
             Material type = block.getType();
 
             // Ищем твердую поверхность
-            if (isSolidBlock(type) && !isLeaves(block.getType())) {
+            if (isSolidBlock(type) && !isLeaves(type)
+                    && !block.getRelative(0, 1, 0).getType().isSolid()
+                    && !block.getRelative(0, 2, 0).getType().isSolid()) {
                 Location loc = new Location(world, x + 0.5, y + 1, z + 0.5);
                 return loc;
             }
@@ -274,9 +287,9 @@ public class RTPManager {
             for (int y = 0; y <= checkBlocks + 2; y++) {
                 for (int z = -checkBlocks; z <= checkBlocks; z++) {
                     Block block = world.getBlockAt(
-                            (int) (location.getX() + x),
-                            (int) (location.getY() + y),
-                            (int) (location.getZ() + z)
+                            location.getBlockX() + x,
+                            location.getBlockY() + y,
+                            location.getBlockZ() + z
                     );
 
                     Material type = block.getType();
@@ -305,7 +318,7 @@ public class RTPManager {
     }
 
     private boolean isWater(Material type) {
-        return type == Material.WATER || type == Material.LAVA;
+        return type == Material.WATER;
     }
 
     private boolean isLava(Material type) {
