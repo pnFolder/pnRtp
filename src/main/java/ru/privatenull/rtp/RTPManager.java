@@ -315,15 +315,12 @@ public class RTPManager {
         return true;
     }
 
+    private static final java.util.List<String> HAZARD_FLOORS = java.util.Arrays.asList(
+            "CACTUS", "MAGMA_BLOCK", "CAMPFIRE", "SOUL_CAMPFIRE", "FIRE", "SOUL_FIRE",
+            "SWEET_BERRY_BUSH", "POWDER_SNOW", "WITHER_ROSE", "POINTED_DRIPSTONE");
+
     private boolean isHazardFloor(Material type) {
-        switch (type) {
-            case CACTUS: case MAGMA_BLOCK: case CAMPFIRE: case SOUL_CAMPFIRE:
-            case FIRE: case SOUL_FIRE: case SWEET_BERRY_BUSH: case POWDER_SNOW:
-            case WITHER_ROSE: case POINTED_DRIPSTONE:
-                return true;
-            default:
-                return false;
-        }
+        return HAZARD_FLOORS.contains(type.name());
     }
 
     private boolean isSolidBlock(Material type) {
